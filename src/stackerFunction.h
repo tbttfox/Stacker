@@ -1,0 +1,41 @@
+#pragma once
+
+#include "stackerContext.h"
+
+#include <maya/MPxData.h>
+#include <maya/MString.h>
+#include <maya/MTypeId.h>
+
+#include <memory>
+
+namespace stacker {
+
+// A deformation, with its parameters baked in at the time its node computed.
+// It must be immutable and thread safe: one function object may be shared by several
+// stackers (and evaluated concurrently) if a deformer node feeds more than one of them.
+class StackerFunction {
+  public:
+    virtual ~StackerFunction() = default;
+    virtual void deform(StackerContext &ctx) const = 0;
+};
+
+using StackerFunctionPtr = std::shared_ptr<const StackerFunction>;
+
+// The "deformerFunction" plug data type. It only carries a pointer to the function.
+class StackerFunctionData : public MPxData {
+  public:
+    static const MTypeId id;
+    static const MString typeName;
+    static void *creator() { return new StackerFunctionData; }
+
+    void copy(const MPxData &src) override
+    {
+        function = static_cast<const StackerFunctionData &>(src).function;
+    }
+    MTypeId typeId() const override { return id; }
+    MString name() const override { return typeName; }
+
+    StackerFunctionPtr function;
+};
+
+} // namespace stacker

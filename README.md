@@ -20,6 +20,9 @@ falloffEval.perFunctionWeights[0].perFunctionVertexWeights
 | `StackerContext` | [src/stackerContext.h](src/stackerContext.h) | What a function sees: points, rest points, active indices, cached normals/neighbours |
 | `stackerDeformer` | [src/stackerDeformerNode.h](src/stackerDeformerNode.h) | Base node with `outFunction`; subclasses `inheritAttributesFrom` it |
 | `stacker` | [src/stackerNode.cpp](src/stackerNode.cpp) | The `MPxDeformerNode` that runs the stack |
+| layer reading | [src/stackerStack.h](src/stackerStack.h) | Reads/culls stack layers; shared by the CPU and GPU paths |
+| `StackerGPUContext` | [src/stackerGPUContext.h](src/stackerGPUContext.h) | OpenCL counterpart of `StackerContext` for `deformGPU()` |
+| GPU override | [src/stackerGPUDeformer.cpp](src/stackerGPUDeformer.cpp) | `MPxGPUStandardDeformer` for `stacker` (Maya 2023+) |
 | test deformers | [src/deformers/](src/deformers/) | `stackerOffset`, `stackerInflate`, `stackerSmooth` |
 
 ### Stack layer attributes
@@ -60,6 +63,16 @@ Instead `scripts/stacker.py:set_falloff` builds a `falloffEval` on the geometry 
 stacker and connects its per-vertex weights to the layer.
 **Limitation:** a falloff can't depend on the mid-stack (partially deformed) shape.
 
+**GPU override is all or nothing.** The stacker registers an `MPxGPUStandardDeformer`
+override with the deformer evaluator. It accepts a stacker only when every function connected
+to its stack returns `supportsGPU()`; one CPU-only function keeps the whole node on the CPU.
+That is a single check because topology can't change along the stack. On the GPU, the stacker
+does the same work as on the CPU: component tags (resolved once and cached), per-layer weight
+culling and blending, and the stacker's own envelope / weights / membership as a final mask.
+Functions get a `StackerGPUContext` with the points, indices, cached neighbour lists and
+per-layer normals as OpenCL buffers. Topology and tags are read from the stored input geometry
+without pulling it, so the upstream chain stays on the GPU.
+
 ## Writing a deformer
 
 ```cpp
@@ -78,6 +91,33 @@ class MyFunction : public stacker::StackerFunction {
 
 Register it in [src/plugin.cpp](src/plugin.cpp) after `stackerDeformer`, and add it to `meson.build`.
 
+To let stacks that use it run on the GPU, also implement the OpenCL version
+(see [src/deformers/offsetDeformer.cpp](src/deformers/offsetDeformer.cpp)):
+
+```cpp
+static const char *kSource = R"CL(
+__kernel void my_raise(__global float *points, __global const uint *indices,
+                       const uint count, const float amount) {
+    const uint k = get_global_id(0);
+    if (k >= count) return;
+    const uint i = indices[k];
+    vstore3(vload3(i, points) + (float3)(0.0f, amount, 0.0f), i, points);
+}
+)CL";
+
+bool supportsGPU() const override { return true; }
+bool deformGPU(stacker::StackerGPUContext &ctx) const override {
+    cl_kernel k = ctx.kernel(kSource, "my_raise"); // compiled once, cached
+    const cl_mem pts = ctx.points(), idx = ctx.indices();
+    const cl_uint count = ctx.numIndices();
+    const cl_float amount = static_cast<float>(amount_);
+    return k && ctx.setArgs(k, pts, idx, count, amount) && ctx.run(k, count);
+}
+```
+
+Positions are packed float3. Enqueue only through `ctx.run()` / `ctx.copy()`, which order your
+kernels after the previous layer's. Use `ctx.scratch(slot, bytes)` for temporary device memory.
+
 ## Build and test
 
 ```
@@ -90,9 +130,8 @@ block from Autodesk before shipping.
 
 ## Not done yet
 
-- GPU override (`MPxGPUDeformer`). The intended rule: the stacker runs on the GPU only when every
-  enabled layer's function provides a GPU kernel. That would be a single `supportsGPU()` check,
-  because topology can't change along the stack.
+- GPU tests. `mayapy` has no deformer evaluator, so the GPU path is only checked by hand in
+  interactive Maya (Evaluation Toolkit > GPU Override).
 - Multithreading inside functions (the loops are serial).
 - Per-layer persistent caches (e.g. bind data). Functions are recreated whenever their
   parameters change, so persistent state would need to live in the stacker, keyed by layer.

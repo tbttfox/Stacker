@@ -1,8 +1,70 @@
 #include "stackerContext.h"
 
+#include <maya/MFnMesh.h>
+#include <maya/MIntArray.h>
+
 #include <algorithm>
 
 namespace stacker {
+
+namespace {
+void meshCounts(const MObject &geometry, bool &isMesh, unsigned &numFaces, unsigned &numFaceVerts)
+{
+    isMesh = geometry.hasFn(MFn::kMeshData);
+    numFaces = numFaceVerts = 0;
+    if (isMesh) {
+        MFnMesh fnMesh(geometry);
+        numFaces = fnMesh.numPolygons();
+        numFaceVerts = fnMesh.numFaceVertices();
+    }
+}
+} // namespace
+
+bool Topology::matches(const MObject &geometry, unsigned points) const
+{
+    bool mesh;
+    unsigned faces, faceVerts;
+    meshCounts(geometry, mesh, faces, faceVerts);
+    return version != 0 && isMesh == mesh && numPoints == points && numFaces == faces &&
+           numFaceVerts == faceVerts;
+}
+
+void Topology::rebuild(const MObject &geometry, unsigned points)
+{
+    const uint64_t nextVersion = version + 1;
+    *this = Topology();
+    version = nextVersion;
+    numPoints = points;
+    meshCounts(geometry, isMesh, numFaces, numFaceVerts);
+    if (isMesh) {
+        MIntArray counts, connects;
+        MFnMesh(geometry).getVertices(counts, connects);
+        if (counts.length())
+            faceCounts.assign(&counts[0], &counts[0] + counts.length());
+        if (connects.length())
+            faceConnects.assign(&connects[0], &connects[0] + connects.length());
+    }
+}
+
+void Topology::buildVertexFaces()
+{
+    vertexFacesBuilt = true;
+    faceOffsets.assign(faceCounts.size() + 1, 0);
+    for (size_t f = 0; f < faceCounts.size(); ++f)
+        faceOffsets[f + 1] = faceOffsets[f] + static_cast<unsigned>(faceCounts[f]);
+
+    vertexFaceOffsets.assign(numPoints + 1, 0);
+    for (int v : faceConnects)
+        ++vertexFaceOffsets[v + 1];
+    for (unsigned v = 0; v < numPoints; ++v)
+        vertexFaceOffsets[v + 1] += vertexFaceOffsets[v];
+
+    vertexFaceIds.assign(faceConnects.size(), 0);
+    std::vector<unsigned> fill(vertexFaceOffsets.begin(), vertexFaceOffsets.end() - 1);
+    for (size_t f = 0; f < faceCounts.size(); ++f)
+        for (unsigned k = faceOffsets[f]; k < faceOffsets[f + 1]; ++k)
+            vertexFaceIds[fill[faceConnects[k]]++] = static_cast<unsigned>(f);
+}
 
 void Topology::buildNeighbors()
 {

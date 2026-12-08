@@ -1,6 +1,7 @@
 #include "deformers/deformers.h"
 #include "stackerDeformerNode.h"
 #include "stackerFunction.h"
+#include "stackerGPUDeformer.h"
 #include "stackerNode.h"
 
 #include <maya/MFnPlugin.h>
@@ -27,6 +28,14 @@ MStatus initializePlugin(MObject obj)
         MPxNode::kDeformerNode
     );
     CHECK_MSTATUS_AND_RETURN_IT(s);
+
+#if MAYA_API_VERSION >= 20230000
+    // GPU override. Not fatal if it fails: the stacker still works on the CPU.
+    CHECK_MSTATUS(MGPUDeformerRegistry::registerGPUDeformerCreator(
+        StackerNode::typeName, StackerGPUDeformer::registrantId,
+        StackerGPUDeformer::registrationInfo()
+    ));
+#endif
 
     // The base must be registered before any subclass calls inheritAttributesFrom.
     s = plugin.registerNode(
@@ -60,6 +69,11 @@ MStatus uninitializePlugin(MObject obj)
     plugin.deregisterNode(InflateDeformer::id);
     plugin.deregisterNode(OffsetDeformer::id);
     plugin.deregisterNode(StackerDeformerNode::id);
+#if MAYA_API_VERSION >= 20230000
+    MGPUDeformerRegistry::deregisterGPUDeformerCreator(
+        StackerNode::typeName, StackerGPUDeformer::registrantId
+    );
+#endif
     plugin.deregisterNode(StackerNode::id);
     plugin.deregisterData(StackerFunctionData::id);
     return MS::kSuccess;

@@ -10,6 +10,8 @@
 
 namespace stacker {
 
+class StackerGPUContext; // stackerGPUContext.h, only needed by functions that support the GPU
+
 // A deformation, with its parameters baked in at the time its node computed.
 // It must be immutable and thread safe: one function object may be shared by several
 // stackers (and evaluated concurrently) if a deformer node feeds more than one of them.
@@ -17,6 +19,13 @@ class StackerFunction {
   public:
     virtual ~StackerFunction() = default;
     virtual void deform(StackerContext &ctx) const = 0;
+
+    // GPU (OpenCL) support. The stacker only runs on the GPU when every function connected
+    // to its stack returns true from supportsGPU(), so a function that says yes must also
+    // implement deformGPU() with the same result as deform(). Return false from deformGPU()
+    // on an OpenCL error; the stacker then reports a failure to the deformer evaluator.
+    virtual bool supportsGPU() const { return false; }
+    virtual bool deformGPU(StackerGPUContext &) const { return false; }
 };
 
 using StackerFunctionPtr = std::shared_ptr<const StackerFunction>;

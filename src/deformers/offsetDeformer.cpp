@@ -1,10 +1,25 @@
 #include "deformers.h"
+#include "../stackerGPUContext.h"
 
 #include <maya/MFnNumericAttribute.h>
 
 namespace stacker {
 
 namespace {
+
+const char *kOffsetSource = R"CL(
+__kernel void stacker_offset(
+    __global float *points, __global const uint *indices, const uint count, const float x,
+    const float y, const float z)
+{
+    const uint k = get_global_id(0);
+    if (k >= count)
+        return;
+    const uint i = indices[k];
+    vstore3(vload3(i, points) + (float3)(x, y, z), i, points);
+}
+)CL";
+
 class OffsetFunction : public StackerFunction {
   public:
     explicit OffsetFunction(const MVector &offset) : offset_(offset) {}
@@ -13,6 +28,17 @@ class OffsetFunction : public StackerFunction {
         MPointArray &pts = ctx.points();
         for (unsigned i : ctx.indices())
             pts[i] += offset_;
+    }
+
+    bool supportsGPU() const override { return true; }
+    bool deformGPU(StackerGPUContext &ctx) const override
+    {
+        cl_kernel k = ctx.kernel(kOffsetSource, "stacker_offset");
+        const cl_mem points = ctx.points(), indices = ctx.indices();
+        const cl_uint count = ctx.numIndices();
+        const cl_float x = static_cast<float>(offset_.x), y = static_cast<float>(offset_.y),
+                       z = static_cast<float>(offset_.z);
+        return k && ctx.setArgs(k, points, indices, count, x, y, z) && ctx.run(k, count);
     }
 
   private:

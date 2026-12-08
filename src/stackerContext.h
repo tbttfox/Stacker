@@ -1,6 +1,7 @@
 #pragma once
 
 #include <maya/MMatrix.h>
+#include <maya/MObject.h>
 #include <maya/MPointArray.h>
 #include <maya/MVector.h>
 
@@ -28,7 +29,19 @@ struct Topology {
     std::vector<unsigned> neighborOffsets; // size numPoints + 1
     std::vector<unsigned> neighborIds;
 
+    // Faces around each vertex in CSR form (one entry per face-vertex), plus the start of
+    // each face in faceConnects. Built lazily; the GPU path uses them for normals.
+    bool vertexFacesBuilt = false;
+    std::vector<unsigned> faceOffsets;       // size numFaces + 1
+    std::vector<unsigned> vertexFaceOffsets; // size numPoints + 1
+    std::vector<unsigned> vertexFaceIds;
+
+    // Cheap check (counts only) that `geometry` still has this topology.
+    bool matches(const MObject &geometry, unsigned numPoints) const;
+    // Rebuild from `geometry`, dropping every lazy cache and bumping the version.
+    void rebuild(const MObject &geometry, unsigned numPoints);
     void buildNeighbors();
+    void buildVertexFaces();
 };
 
 struct IndexRange {

@@ -138,6 +138,21 @@ cl_mem StackerGPUContext::scratch(unsigned slot, size_t bytes, const void *data)
     return ok ? buf.mem() : nullptr;
 }
 
+cl_mem StackerGPUContext::cached(uint64_t id, unsigned slot, const void *data, size_t bytes)
+{
+    const auto key = std::make_pair(id, slot);
+    auto it = cached_.find(key);
+    if (it == cached_.end()) {
+        it = cached_.emplace(key, CachedBuffer()).first;
+        if (!upload(it->second.buffer, data, bytes)) {
+            cached_.erase(it);
+            return nullptr;
+        }
+    }
+    it->second.lastUsed = evaluation_;
+    return it->second.buffer.mem();
+}
+
 bool StackerGPUContext::uploadNeighbors()
 {
     if (!isMesh())
@@ -222,6 +237,12 @@ void StackerGPUContext::beginEvaluation(
     multiIndex_ = multiIndex;
     event_ = ready;
     beginLayer(nullptr, 0);
+
+    // Drop cached data nothing asked for during the previous evaluation (e.g. weights that
+    // were replaced, or a layer that was removed).
+    ++evaluation_;
+    for (auto it = cached_.begin(); it != cached_.end();)
+        it = it->second.lastUsed + 1 < evaluation_ ? cached_.erase(it) : std::next(it);
 }
 
 void StackerGPUContext::release()
@@ -231,6 +252,7 @@ void StackerGPUContext::release()
             MOpenCLInfo::releaseOpenCLKernel(entry.second);
     kernels_.clear();
     scratch_.clear();
+    cached_.clear();
     for (GPUBuffer *b : {&neighborOffsets_, &neighborIds_, &faceOffsets_, &faceConnects_,
                          &vertexFaceOffsets_, &vertexFaceIds_, &faceNormals_, &normals_})
         b->reset();

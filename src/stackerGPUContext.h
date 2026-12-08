@@ -79,6 +79,12 @@ class StackerGPUContext {
     // `data` is given it is uploaded first. Contents are not kept between calls.
     cl_mem scratch(unsigned slot, size_t bytes, const void *data = nullptr);
 
+    // Device memory for immutable data that outlives a call (e.g. skin weights). `id` names
+    // the data (use newDataId() when you build it) and `slot` picks one of its arrays. `data`
+    // is only uploaded the first time a (id, slot) is seen; later calls return the same buffer.
+    // A buffer is freed once an evaluation goes by without it being asked for.
+    cl_mem cached(uint64_t id, unsigned slot, const void *data, size_t bytes);
+
     // ----- Data -----
     unsigned numPoints() const { return numPoints_; }
     // Current positions of every point (the output of the previous layer). Read/write.
@@ -140,6 +146,13 @@ class StackerGPUContext {
 
     std::map<std::pair<const void *, std::string>, MAutoCLKernel> kernels_;
     std::map<unsigned, GPUBuffer> scratch_;
+
+    struct CachedBuffer {
+        GPUBuffer buffer;
+        uint64_t lastUsed = 0;
+    };
+    std::map<std::pair<uint64_t, unsigned>, CachedBuffer> cached_;
+    uint64_t evaluation_ = 0;
 
     uint64_t neighborsVersion_ = 0;
     GPUBuffer neighborOffsets_, neighborIds_;

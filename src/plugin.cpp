@@ -59,12 +59,17 @@ MStatus initializePlugin(MObject obj)
         SmoothDeformer::initialize
     );
     CHECK_MSTATUS_AND_RETURN_IT(s);
+    s = plugin.registerNode(
+        SkinDeformer::typeName, SkinDeformer::id, SkinDeformer::creator, SkinDeformer::initialize
+    );
+    CHECK_MSTATUS_AND_RETURN_IT(s);
     return MS::kSuccess;
 }
 
 MStatus uninitializePlugin(MObject obj)
 {
     MFnPlugin plugin(obj);
+    plugin.deregisterNode(SkinDeformer::id);
     plugin.deregisterNode(SmoothDeformer::id);
     plugin.deregisterNode(InflateDeformer::id);
     plugin.deregisterNode(OffsetDeformer::id);

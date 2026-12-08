@@ -6,9 +6,20 @@
 #include <maya/MString.h>
 #include <maya/MTypeId.h>
 
+#include <atomic>
+#include <cstdint>
 #include <memory>
 
 namespace stacker {
+
+// A process-wide unique, never-zero id. Give one to immutable data that functions share
+// (e.g. skin weights) so the GPU context can keep it on the device: see
+// StackerGPUContext::cached().
+inline uint64_t newDataId()
+{
+    static std::atomic<uint64_t> next{1};
+    return next++;
+}
 
 class StackerGPUContext; // stackerGPUContext.h, only needed by functions that support the GPU
 

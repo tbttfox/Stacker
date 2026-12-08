@@ -24,6 +24,7 @@ falloffEval.perFunctionWeights[0].perFunctionVertexWeights
 | `StackerGPUContext` | [src/stackerGPUContext.h](src/stackerGPUContext.h) | OpenCL counterpart of `StackerContext` for `deformGPU()` |
 | GPU override | [src/stackerGPUDeformer.cpp](src/stackerGPUDeformer.cpp) | `MPxGPUStandardDeformer` for `stacker` (Maya 2023+) |
 | test deformers | [src/deformers/](src/deformers/) | `stackerOffset`, `stackerInflate`, `stackerSmooth` |
+| `stackerSkin` | [src/deformers/skinDeformer.cpp](src/deformers/skinDeformer.cpp) | Linear blend skinning from local matrices (see below) |
 
 ### Stack layer attributes
 
@@ -72,6 +73,53 @@ culling and blending, and the stacker's own envelope / weights / membership as a
 Functions get a `StackerGPUContext` with the points, indices, cached neighbour lists and
 per-layer normals as OpenCL buffers. Topology and tags are read from the stored input geometry
 without pulling it, so the upstream chain stays on the GPU.
+
+## Skinning: `stackerSkin`
+
+Linear blend skinning that works entirely in the mesh's local space. If the mesh and its
+skeleton move together (a shared parent, or the same driver on their `offsetParentMatrix`), the
+skin is neither dirtied nor recomputed, and the local result is bit-identical. A `skinCluster`
+can't do that: it reads joint `worldMatrix`es and the orig shape's `worldMesh`, so any move above
+the rig dirties it, and it re-multiplies world-space matrices with large values.
+
+```python
+import stacker
+stk = stacker.create('head')
+skin, idx = stacker.skin_from_skincluster(stk, 'skinCluster1')    # copy influences/weights/bind
+# or: skin, idx = stacker.add_skin(stk, ['jaw', 'lipUpper', ...])  # bind at current pose
+```
+
+**How it gets hierarchy data.** Every transform between the *skin space* and an influence (or
+the mesh) is a `hierarchy[i]` entry: its `.matrix` and `.offsetParentMatrix` are connected, and
+its parent is a plain `parentIndex` int that `add_skin` sets once from the DAG. The node composes
+`local = matrix * offsetParentMatrix` up the chain to get each matrix relative to the skin space,
+then `skin[i] = bindPreMatrix[i] * rel[i] * inverse(rel[geomIndex])`. The skin space defaults
+to the closest common ancestor of the mesh and the influences. Nothing above it is connected,
+so moving it can't dirty the node.
+
+- `matrix` and `offsetParentMatrix` are separate inputs on purpose. In Maya 2026 a joint's
+  `dagLocalMatrix` is *not* dirtied when its parent's scale (`inverseScale`) or
+  `segmentScaleCompensate` changes, so it can go stale. `matrix` is dirtied correctly.
+- If every top-level entry has its `offsetParentMatrix` driven by the same plug (e.g. the head
+  copy and its skeleton root both follow a UV pin), `add_skin` leaves that shared matrix
+  out. It cancels exactly, so the driver moving never touches the skin.
+- `add_skin` also rewires the deformer chain's input from `origShape.worldMesh` (what
+  `cmds.deformer` connects) to `origShape.outMesh` (`stacker.use_local_input`). Otherwise moving
+  the mesh transform dirties every deformer on it. Pass `local_input=False` to keep it.
+  `ctx.worldMatrix()` is then the identity for every layer.
+- Weights are `weightList[vtx].weights[i]` (like `skinCluster`), indexed by hierarchy entry;
+  influence *k* passed to `add_skin` is entry *k*. Weights are cached on the node and rebuilt
+  only when they change (`weightsVersion`), so animating the matrices doesn't re-read them, and
+  on the GPU they're uploaded once (`StackerGPUContext::cached`).
+- Unweighted remainder: a point keeps `1 - sum(weights)` of its incoming position, so
+  partially weighted points blend with whatever the earlier layers did instead of collapsing to
+  the origin.
+- `stacker.rebind_skin(skin)` makes the current pose the bind pose, composing the same local
+  matrices the node uses.
+
+Tests compare against `skinCluster` (jointOrient, non-uniform scale with segment scale
+compensate, offsetParentMatrix, 10,000 units from the origin), and use dirty-plug callbacks to
+check that moving the shared parent / driver dirties nothing on the stacker or the skin.
 
 ## Writing a deformer
 
@@ -134,4 +182,8 @@ block from Autodesk before shipping.
   interactive Maya (Evaluation Toolkit > GPU Override).
 - Multithreading inside functions (the loops are serial).
 - Per-layer persistent caches (e.g. bind data). Functions are recreated whenever their
-  parameters change, so persistent state would need to live in the stacker, keyed by layer.
+  parameters change, so persistent state lives on the deformer node (as `stackerSkin` does with
+  its weights) or would need to live in the stacker, keyed by layer.
+- `stackerSkin`: weight painting (set weights with `setAttr`, `stacker.set_skin_weights`, or copy
+  them from a skinCluster). Nodes with `inheritsTransform` off between the skin space and an
+  influence aren't handled. The GPU kernel is untested (see above).

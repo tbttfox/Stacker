@@ -15,6 +15,7 @@ source_files = [
   'src/deformers/offsetDeformer.cpp',
   'src/deformers/inflateDeformer.cpp',
   'src/deformers/smoothDeformer.cpp',
+  'src/deformers/skinDeformer.cpp',
 ]
 
 outlib = shared_library(
